@@ -18,12 +18,6 @@ on:
 permissions:
   contents: write
 
-env:
-  # Pin the exact DuckDB alpha announced on 2026-09-02. Update this pair
-  # together when cutting the next alpha; do not build from a moving branch.
-  DUCKDB_SOURCE_REF: 9c21294d984dfe9a1da5d055b5fce3e8a0d634b2
-  DUCKDB_ALPHA_VERSION: v2.0.0-alpha39998
-
 jobs:
   build:
     name: Build ${{ matrix.triple }}
@@ -38,8 +32,8 @@ jobs:
           # Both mac arches built on macos-14 (arm64). x64 is cross-compiled
           # via `clang -arch x86_64` — avoids the deprecated macos-13 Intel
           # runner, which queues indefinitely.
-          - { runner: macos-14,     triple: darwin-arm64, duckdb_arch: arm64 }
-          - { runner: macos-14,     triple: darwin-x64,   shim_triple: darwin-x64, duckdb_arch: x86_64 }
+          - { runner: macos-14,     triple: darwin-arm64 }
+          - { runner: macos-14,     triple: darwin-x64,   shim_triple: darwin-x64 }
           - { runner: ubuntu-24.04, triple: linux-x64 }
           - { runner: ubuntu-24.04-arm, triple: linux-arm64 }
           # Windows is intentionally deferred for the v2 alpha: the preview
@@ -50,42 +44,18 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
-      - name: Checkout pinned DuckDB v2 source
-        if: runner.os != 'Windows'
-        uses: actions/checkout@v4
-        with:
-          repository: duckdb/duckdb
-          ref: ${{ env.DUCKDB_SOURCE_REF }}
-          path: duckdb-v2
-          fetch-depth: 1
-
       # The build script auto-detects (os, arch) from the runner; SHIM_TRIPLE
       # forces the output target (cross-compile).
       - name: Build (unix)
         if: runner.os != 'Windows'
         env:
           SHIM_TRIPLE: ${{ matrix.shim_triple }}
-          SHIM_DUCKDB_SOURCE_DIR: ${{ github.workspace }}/duckdb-v2
-          DUCKDB_BUILD_DIR: ${{ runner.temp }}/duckdb-build-${{ matrix.triple }}
-          DUCKDB_CMAKE_OSX_ARCHITECTURES: ${{ matrix.duckdb_arch }}
-        run: SHIM_DUCKDB_VERSION="$DUCKDB_ALPHA_VERSION" bash scripts/build-static.sh
+        run: bash scripts/build-static.sh
 
-      - name: Smoke test (unix)
-        if: runner.os != 'Windows'
-        run: |
-          bun -e '
-          const { Database } = require("bun:sqlite");
-          const path = require("node:path");
-          const file = path.join(process.cwd(),
-            "prebuilt", `${process.platform}-${process.arch.replace("x64","x64")}.${process.platform==="darwin"?"dylib":process.platform==="win32"?"dll":"so"}`);
-          Database.setCustomSQLite(file);
-          const db = new Database(":memory:");
-          console.log("OK:", db.query("SELECT 1+1 AS s").get());
-          '
-
-      - name: DuckDB v2 compatibility tests
-        if: runner.os != 'Windows'
-        run: DUCKDB_SHIM_LIBRARY="$(find prebuilt -maxdepth 1 -type f | head -n 1)" bun run test:v2
+      - name: Test
+        # A cross-compiled binary (darwin-x64 on arm64) can't load in the runner's own bun.
+        if: runner.os != 'Windows' && !matrix.shim_triple
+        run: bun run test --timeout 60000 # extensions download on first use
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
