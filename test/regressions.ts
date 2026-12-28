@@ -107,3 +107,19 @@ test("columns follow the bindings", () => {
   expect(q.get("c2")).toEqual({ b: 2, c: 3 });
   expect(q.all("c1")).toEqual([{ a: 1 }]);
 });
+
+test("Bun.SQL writes report their changes", async () => {
+  await sql`create table w (id int, s varchar)`;
+  expect((await sql`insert into w values (${1}, ${"a"}), (2, 'b')`).count).toBe(2);
+  expect((await sql`insert into w select id, name from read_csv(${csv})`).count).toBe(3);
+  expect((await sql`update w set s = ${"z"} where id = 2`).count).toBe(2);
+  expect([...(await sql`insert into w values (${9}, 'r') returning id`)]).toEqual([{ id: 9 }]);
+});
+
+test("a bound path inside a transaction does not abort it", async () => {
+  await sql.begin(async tx => {
+    await tx`insert into w values (${10}, 'tx')`;
+    expect((await tx`select count() n from read_csv(${csv})`)[0].n).toBe(3);
+  });
+  expect((await sql`select count() n from w where id = 10`)[0].n).toBe(1);
+});

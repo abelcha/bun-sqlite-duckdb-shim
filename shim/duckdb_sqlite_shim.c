@@ -28,6 +28,7 @@
 //     sqlite_master do not.
 //   - last_insert_rowid is always 0 (DuckDB has no rowid concept).
 
+#define _GNU_SOURCE // strcasestr on Linux
 #include "duckdb.h"
 #ifdef DUCKDB_STATIC_BUILD
 #include "duckdb_static_extension.h"
@@ -491,6 +492,8 @@ static const char *transaction_alias(const char *sql)
         return "SELECT 1";
     if (kw_match(sql, "BEGIN")) // incl. DEFERRED / IMMEDIATE / EXCLUSIVE
         return "BEGIN TRANSACTION";
+    if (kw_match(sql, "SELECT last_insert_rowid")) // Bun.SQL asks after every write (Bun >= 1.4.4)
+        return "SELECT 0";
     return NULL;
 }
 
@@ -653,6 +656,9 @@ static int ensure_prep(struct sqlite3_stmt *st, int quiet)
 {
     if (st->prep)
         return SQLITE_OK;
+    // Metadata asked before the values are bound: a failed prepare would abort the transaction.
+    if (quiet && st->nparam && st->db->in_tx)
+        return SQLITE_ERROR;
     char *final;
     int rc = prepare_sql(st->db, expand_sql(st), &st->prep, &final, quiet);
     if (rc == SQLITE_OK)
@@ -868,6 +874,15 @@ static unsigned shape_of(struct sqlite3_stmt *st)
     return h;
 }
 
+// A write without RETURNING: DuckDB gives it a "Count" column, SQLite gives it none.
+static int is_plain_write(const char *sql)
+{
+    sql += skip_blank(sql, (int)strlen(sql));
+    return (kw_match(sql, "INSERT") || kw_match(sql, "UPDATE") || kw_match(sql, "DELETE") ||
+            kw_match(sql, "MERGE") || kw_match(sql, "CREATE") || kw_match(sql, "COPY")) &&
+           !strcasestr(sql, "RETURNING");
+}
+
 // Prefer the result once we have one: DuckDB can't resolve column metadata for a
 // statement with a `?` in the SELECT list until its params are bound — before that it
 // reports a single column named "unknown". Bun reads names after the first step
@@ -879,8 +894,12 @@ int sqlite3_column_count(struct sqlite3_stmt *s)
     if (!st)
         return 0;
     // Deferred statements know their columns only once prepared with real values.
-    if (!st->has_result && ensure_prep(st, 1) != SQLITE_OK)
-        return st->shape = 0;
+    // Bun.SQL asks before binding and drops the rows of a statement that has none: when
+    // `read_csv(NULL)` can't be prepared, claim one column.
+    if (!st->has_result && (is_plain_write(st->sql) || ensure_prep(st, 1) != SQLITE_OK)) {
+        st->shape = 0;
+        return !is_plain_write(st->sql);
+    }
     st->shape = shape_of(st);
     return (int)(st->has_result ? duckdb_column_count(&st->result)
                                 : duckdb_prepared_statement_column_count(st->prep));
@@ -889,8 +908,10 @@ int sqlite3_column_count(struct sqlite3_stmt *s)
 const char *sqlite3_column_name(struct sqlite3_stmt *s, int N)
 {
     struct sqlite3_stmt *st = (struct sqlite3_stmt *)s;
-    if (!st || (!st->has_result && !st->prep))
+    if (!st)
         return NULL;
+    if (!st->has_result && !st->prep)
+        return "unknown"; // what DuckDB calls a column it can't resolve yet
     return st->has_result ? duckdb_column_name(&st->result, (idx_t)N)
                           : duckdb_prepared_statement_column_name(st->prep, (idx_t)N);
 }
@@ -1258,6 +1279,8 @@ const char *sqlite3_sql(struct sqlite3_stmt *s)
 int sqlite3_stmt_status(struct sqlite3_stmt *s, int op, int reset)
 {
     (void)reset;
+    if (op == 5) // SQLITE_STMTSTATUS_REPREPARE: Bun >= 1.4.4 compares column names only if set
+        return 1;
     return s && op == 6 /* SQLITE_STMTSTATUS_RUN */ ? s->runs : 0;
 }
 
