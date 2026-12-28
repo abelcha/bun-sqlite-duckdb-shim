@@ -7,7 +7,7 @@ const db = new Database(":memory:");
 const one = (sql: string) => db.query(sql).get() as Record<string, unknown>;
 
 test("the loaded engine matches the published DuckDB 2", () => {
-  expect(String(one("SELECT version() AS version").version)).toBe("v2.0.0");
+  expect(String(one("SELECT version() AS version").version)).toBe("v2.0.1");
 });
 
 test("VARIANT is materialized as JSON text", () => {

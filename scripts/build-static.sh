@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VER="${SHIM_DUCKDB_VERSION:-v2.0.0}"
+VER="${SHIM_DUCKDB_VERSION:-v2.0.1}"
 WORK="${WORK:-$(mktemp -d)}"
 OUTDIR="${OUTDIR:-prebuilt}"
 mkdir -p "$OUTDIR"
