@@ -29,11 +29,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Both mac arches built on macos-14 (arm64). x64 is cross-compiled
+          # Both mac arches built on macos-15 (arm64). x64 is cross-compiled
           # via `clang -arch x86_64` — avoids the deprecated macos-13 Intel
           # runner, which queues indefinitely.
-          - { runner: macos-14,     triple: darwin-arm64 }
-          - { runner: macos-14,     triple: darwin-x64,   shim_triple: darwin-x64 }
+          - { runner: macos-15,     triple: darwin-arm64 }
+          - { runner: macos-15,     triple: darwin-x64,   shim_triple: darwin-x64 }
           - { runner: ubuntu-24.04, triple: linux-x64 }
           - { runner: ubuntu-24.04-arm, triple: linux-arm64 }
           # Windows is intentionally deferred for the v2 alpha: the preview
@@ -54,8 +54,29 @@ jobs:
 
       - name: Test
         # A cross-compiled binary (darwin-x64 on arm64) can't load in the runner's own bun.
-        if: runner.os != 'Windows' && !matrix.shim_triple
+        if: runner.os == 'macOS' && !matrix.shim_triple
         run: bun run test --timeout 60000 # extensions download on first use
+
+      - name: Test (linux)
+        # Bun's own linux builds ignore setCustomSQLite(), so call the library directly.
+        if: runner.os == 'Linux'
+        run: |
+          bun -e '
+          const { dlopen, ptr } = require("bun:ffi");
+          const { symbols: s } = dlopen(`prebuilt/${{ matrix.triple }}.so`, {
+            sqlite3_open_v2: { args: ["ptr", "ptr", "int", "ptr"], returns: "int" },
+            sqlite3_prepare_v2: { args: ["ptr", "ptr", "int", "ptr", "ptr"], returns: "int" },
+            sqlite3_step: { args: ["ptr"], returns: "int" },
+            sqlite3_column_text: { args: ["ptr", "int"], returns: "cstring" },
+          });
+          const c = t => ptr(Buffer.from(t + "\0")), db = new BigUint64Array(1), st = new BigUint64Array(1);
+          s.sqlite3_open_v2(c(":memory:"), ptr(db), 6, null);
+          s.sqlite3_prepare_v2(Number(db[0]), c("SELECT version()"), -1, ptr(st), null);
+          s.sqlite3_step(Number(st[0]));
+          const version = String(s.sqlite3_column_text(Number(st[0]), 0));
+          console.log(version);
+          if (version !== require("./package.json").duckdb.version) process.exit(1);
+          '
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
